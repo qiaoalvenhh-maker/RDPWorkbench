@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "screenshot_root": "C:\\Users\\Administrator\\Pictures\\RDP截图",
+  "clipboard_redirect": true,
+  "copy_to_clipboard": false,
+  "window_geometry": "AdnQywADAAAAAAAAAAAAHgAAA+sAAAMFAAAAAgAAACAAAAPpAAADAwAAAAAAAAAAAyAAAAACAAAAIAAAA+kAAAMD",
+  "theme": "auto",
+  "screenshot_hotkey": "Ctrl+Alt+S",
+  "background_suspend_minutes": 10,
+  "password_presets": [
+    "root#123456",
+    "root"
+  ],
+  "groups": [
+    {
+      "id": "51f34c0d98",
+      "name": "默认分组",
+      "color": "#3B82F6",
+      "collapsed": true,
+      "username": "administrator",
+      "password": "root#123456",
+      "parent_id": ""
+    },
+    {
+      "id": "e23a7034fb",
+      "name": "服务器",
+      "color": "#3B82F6",
+      "collapsed": true,
+      "username": "",
+      "password": "",
+      "parent_id": "51f34c0d98"
+    },
+    {
+      "id": "a2459384c5",
+      "name": "工作站",
+      "color": "#3B82F6",
+      "collapsed": true,
+      "username": "",
+      "password": "",
+      "parent_id": "51f34c0d98"
+    },
+    {
+      "id": "c0879fd117",
+      "name": "生产环境",
+      "color": "#F97316",
+      "collapsed": true,
+      "username": "admin",
+      "password": "pwd",
+      "parent_id": ""
+    },
+    {
+      "id": "b40fa66ccc",
+      "name": "服务器",
+      "color": "#F97316",
+      "collapsed": true,
+      "username": "",
+      "password": "",
+      "parent_id": "c0879fd117"
+    },
+    {
+      "id": "216ccec2db",
+      "name": "工作站",
+      "color": "#F97316",
+      "collapsed": true,
+      "username": "",
+      "password": "",
+      "parent_id": "c0879fd117"
+    }
+  ],
+  "connections": [
+    {
+      "id": "458e07bec3",
+      "group_id": "e23a7034fb",
+      "name": "",
+      "host": "192.168.111.2",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "51bb812c4b",
+      "group_id": "e23a7034fb",
+      "name": "",
+      "host": "192.168.111.3",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "80338b3269",
+      "group_id": "e23a7034fb",
+      "name": "",
+      "host": "192.168.111.11",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "45cbf47448",
+      "group_id": "e23a7034fb",
+      "name": "",
+      "host": "192.168.111.12",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "e9af494948",
+      "group_id": "a2459384c5",
+      "name": "",
+      "host": "192.168.111.91",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    }
+  ]
+}
