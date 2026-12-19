@@ -11,7 +11,8 @@ from PyQt6.QtCore import (
     QRectF, QSize, Qt, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QDrag, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap,
+    QBrush, QColor, QDrag, QFont, QFontMetrics, QIcon, QLinearGradient, QPainter,
+    QPen, QPixmap,
 )
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
@@ -41,10 +42,14 @@ def repolish(widget: QWidget) -> None:
 class ElidedLabel(QLabel):
     """单行省略文本标签，避免长名称撑破侧边栏。"""
 
-    def __init__(self, text: str = "", color: str = "#E8F0FA", parent=None):
+    def __init__(
+        self, text: str = "", color: str = "#E8F0FA", parent=None,
+        fit_full: bool = False,
+    ):
         super().__init__(parent)
         self._full_text = text
         self._color = QColor(color)
+        self._fit_full = fit_full
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setToolTip(text)
 
@@ -61,12 +66,31 @@ class ElidedLabel(QLabel):
     def full_text(self) -> str:
         return self._full_text
 
+    def _fitted_font(self) -> QFont:
+        font = self.font()
+        if not self._fit_full:
+            return font
+        width = max(0, self.width())
+        if QFontMetrics(font).horizontalAdvance(self._full_text) <= width:
+            return font
+        font = QFont(font)
+        size = font.pixelSize() if font.pixelSize() > 0 else max(
+            9, int(round(font.pointSizeF() * 96 / 72)),
+        )
+        while size > 9:
+            size -= 1
+            font.setPixelSize(size)
+            if QFontMetrics(font).horizontalAdvance(self._full_text) <= width:
+                break
+        return font
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setPen(QPen(self._color))
-        painter.setFont(self.font())
-        elided = self.fontMetrics().elidedText(
+        font = self._fitted_font()
+        painter.setFont(font)
+        elided = QFontMetrics(font).elidedText(
             self._full_text, Qt.TextElideMode.ElideRight, max(0, self.width())
         )
         painter.drawText(
@@ -783,16 +807,18 @@ class TabRow(QFrame):
         self.setAcceptDrops(True)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 0, 6, 0)
-        layout.setSpacing(8)
+        layout.setContentsMargins(8, 0, 4, 0)
+        layout.setSpacing(6)
 
         self.dot = QLabel(self)
-        self.dot.setFixedSize(14, 14)
+        self.dot.setFixedSize(12, 12)
         self.dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.dot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.name_label = ElidedLabel(text, theme_color("conn_name"), self)
+        self.name_label = ElidedLabel(
+            text, theme_color("conn_name"), self, fit_full=True,
+        )
         self.name_label.setObjectName("TabRowName")
         self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout.addWidget(self.name_label, 1)
@@ -801,7 +827,7 @@ class TabRow(QFrame):
         self.close_btn.setObjectName("TabCloseButton")
         self.close_btn.setIcon(make_icon("close", theme_color("text_dim"), 12))
         self.close_btn.setIconSize(QSize(12, 12))
-        self.close_btn.setFixedSize(24, 24)
+        self.close_btn.setFixedSize(22, 22)
         self.close_btn.setToolTip("关闭标签页")
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.clicked.connect(self._on_close)
@@ -923,13 +949,13 @@ class TabListPanel(QWidget):
         super().__init__(parent)
         self.setObjectName("TabPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(200)
+        self.setFixedWidth(236)
 
         self._rows: list[TabRow] = []
         self._current_index = -1
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 12, 10, 10)
+        root.setContentsMargins(8, 12, 8, 10)
         root.setSpacing(8)
 
         header = QHBoxLayout()

@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "screenshot_root": "C:\\Users\\Administrator\\Pictures\\RDP截图",
+  "clipboard_redirect": true,
+  "copy_to_clipboard": false,
+  "window_geometry": "AdnQywADAAAAAAAUAAAAHgAABpYAAAP6AAAAFAAAADwAAAaWAAAD+gAAAAAAAAAABqsAAAAUAAAAPAAABpYAAAP6",
+  "theme": "auto",
+  "screenshot_hotkey": "Ctrl+Alt+S",
+  "background_suspend_minutes": 10,
+  "password_presets": [
+    "root#123456",
+    "root"
+  ],
+  "groups": [
+    {
+      "id": "4c3c0fee6a",
+      "name": "默认分组",
+      "color": "#3B82F6",
+      "collapsed": true,
+      "completed": false,
+      "username": "administrator",
+      "password": "root#123456",
+      "parent_id": ""
+    },
+    {
+      "id": "887d53f132",
+      "name": "服务器",
+      "color": "#3B82F6",
+      "collapsed": true,
+      "completed": false,
+      "username": "",
+      "password": "",
+      "parent_id": "4c3c0fee6a"
+    },
+    {
+      "id": "d094396d39",
+      "name": "工作站",
+      "color": "#3B82F6",
+      "collapsed": true,
+      "completed": false,
+      "username": "",
+      "password": "",
+      "parent_id": "4c3c0fee6a"
+    }
+  ],
+  "connections": [
+    {
+      "id": "53500823ab",
+      "group_id": "887d53f132",
+      "name": "",
+      "host": "192.168.111.2",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "a9d427fb02",
+      "group_id": "887d53f132",
+      "name": "",
+      "host": "192.168.111.3",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "a557ae8d2d",
+      "group_id": "887d53f132",
+      "name": "",
+      "host": "192.168.111.11",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "95801a3c90",
+      "group_id": "887d53f132",
+      "name": "",
+      "host": "192.168.111.12",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    },
+    {
+      "id": "77ffaa5511",
+      "group_id": "d094396d39",
+      "name": "",
+      "host": "192.168.111.91",
+      "port": 3389,
+      "username": "",
+      "domain": "",
+      "password": "",
+      "note": ""
+    }
+  ]
+}

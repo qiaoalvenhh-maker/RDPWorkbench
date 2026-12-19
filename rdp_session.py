@@ -11,11 +11,11 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from config_store import Connection, resource_path
 from win32_utils import (
-    embed_child, fit_child, focus_window, set_process_background_mode, show_child,
-    user32,
+    attach_input_thread, detach_input_thread, embed_child, fit_child, focus_window,
+    set_process_background_mode, show_child, user32,
 )
 
-# 远程服务器常见分辨率，固定请求 1920x1080 后由 RDP 控件等比缩放到窗口
+# 无法获取本机分辨率时的兜底远程桌面分辨率
 DEFAULT_DESKTOP_WIDTH = 1920
 DEFAULT_DESKTOP_HEIGHT = 1080
 
@@ -31,14 +31,20 @@ class RdpSession(QObject):
         desktop_width: int = DEFAULT_DESKTOP_WIDTH,
         desktop_height: int = DEFAULT_DESKTOP_HEIGHT,
         clipboard_redirect: bool = True,
+        desktop_scale: int = 100,
+        device_scale: int = 100,
         password_override: str | None = None,
         parent=None,
     ):
         super().__init__(parent)
         self.conn = copy.copy(connection)
         self.conn_id = connection.id
-        self.desktop_width = max(800, int(desktop_width))
-        self.desktop_height = max(600, int(desktop_height))
+        self.desktop_width = max(640, int(desktop_width))
+        self.desktop_height = max(480, int(desktop_height))
+        self._applied_width = self.desktop_width
+        self._applied_height = self.desktop_height
+        self.desktop_scale = max(100, int(desktop_scale))
+        self.device_scale = max(100, int(device_scale))
         self.clipboard_redirect = clipboard_redirect
         self._password = password_override if password_override is not None else (connection.password or "")
 
@@ -52,6 +58,7 @@ class RdpSession(QObject):
         self._closing = False
         self._generation = 0
         self._background_mode: bool | None = None
+        self._attached_tid = 0
         self._reader: threading.Thread | None = None
         self._line_received.connect(self._handle_line)
 
@@ -61,6 +68,7 @@ class RdpSession(QObject):
             return
         if self.proc is not None and self.proc.poll() is None:
             return
+        self._detach_input()
         self._container_hwnd = int(container_hwnd or 0)
         exe = resource_path("native/rdp_host.exe")
         if not exe.exists():
@@ -76,6 +84,8 @@ class RdpSession(QObject):
             "--domain", self.conn.domain or "",
             "--desktop-width", str(self.desktop_width),
             "--desktop-height", str(self.desktop_height),
+            "--desktop-scale", str(self.desktop_scale),
+            "--device-scale", str(self.device_scale),
             "--clipboard", "1" if self.clipboard_redirect else "0",
         ]
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -96,6 +106,8 @@ class RdpSession(QObject):
         self.hwnd = 0
         self._embedded = False
         self._background_mode = None
+        self._applied_width = self.desktop_width
+        self._applied_height = self.desktop_height
         self._generation += 1
         generation = self._generation
         self._reader = threading.Thread(
@@ -197,20 +209,50 @@ class RdpSession(QObject):
     def set_visible(self, visible: bool) -> None:
         self._want_visible = bool(visible)
         self._apply_background_mode(not self._want_visible)
+        if self._want_visible:
+            self._attach_input()
+        else:
+            self._detach_input()
         if self.hwnd and user32.IsWindow(self.hwnd):
             show_child(self.hwnd, self._want_visible and self.state == "connected")
             if self._want_visible and self.state == "connected":
                 self.fit_to_container()
 
+    def _attach_input(self) -> None:
+        """保持与宿主线程共享输入队列，跨进程嵌入窗口才能获得并保留键盘焦点。"""
+        if self._attached_tid:
+            return
+        self._attached_tid = attach_input_thread(self.hwnd)
+
+    def _detach_input(self) -> None:
+        if self._attached_tid:
+            detach_input_thread(self._attached_tid)
+            self._attached_tid = 0
+
     def fit_to_container(self) -> None:
         if self.hwnd and self._container_hwnd and user32.IsWindow(self.hwnd):
             fit_child(self.hwnd, self._container_hwnd)
 
+    def resize_desktop(self, width: int, height: int) -> None:
+        """动态调整远程桌面分辨率，使画面与显示区域匹配且不拉伸。"""
+        width = max(640, int(width))
+        height = max(480, int(height))
+        self.desktop_width = width
+        self.desktop_height = height
+        if self.state != "connected":
+            return
+        if width == self._applied_width and height == self._applied_height:
+            return
+        self._send(f"RESIZE {width} {height}")
+        self._applied_width = width
+        self._applied_height = height
+
     def focus(self) -> None:
         if not self.hwnd or self.state != "connected":
             return
-        self._send("FOCUS")
+        self._attach_input()
         focus_window(self.hwnd)
+        self._send("FOCUS")
 
     # ------------------------------------------------------------------ 休眠与恢复
     def suspend(self) -> None:
@@ -231,6 +273,7 @@ class RdpSession(QObject):
     # ------------------------------------------------------------------ 关闭
     def _terminate_helper(self) -> None:
         self._generation += 1
+        self._detach_input()
         self._background_mode = None
         proc = self.proc
         self.proc = None

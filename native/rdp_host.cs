@@ -18,6 +18,20 @@ namespace RdpHost
         int put_ClearTextPassword([MarshalAs(UnmanagedType.BStr)] string rhs);
     }
 
+    // 用于设置远程会话的文本/设备缩放因子（DesktopScaleFactor / DeviceScaleFactor）。
+    [ComImport, Guid("302D8188-0052-4807-806A-362B628F9AC5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMsRdpExtendedSettings
+    {
+        [PreserveSig]
+        int put_Property(
+            [MarshalAs(UnmanagedType.BStr)] string bstrPropertyName,
+            [In, MarshalAs(UnmanagedType.Struct)] ref object pValue);
+        [PreserveSig]
+        int get_Property(
+            [MarshalAs(UnmanagedType.BStr)] string bstrPropertyName,
+            [Out, MarshalAs(UnmanagedType.Struct)] out object pValue);
+    }
+
     // 直接使用 Windows 自带的 mstscax.dll ActiveX 控件（MsTscAxNotSafeForScripting）。
     public class RdpAxHost : AxHost
     {
@@ -72,10 +86,27 @@ namespace RdpHost
             return target.GetType().InvokeMember(method, BindingFlags.InvokeMethod, null, target, null);
         }
 
+        static object Call(object target, string method, params object[] args)
+        {
+            return target.GetType().InvokeMember(method, BindingFlags.InvokeMethod, null, target, args);
+        }
+
         static void TrySet(object target, string prop, object value)
         {
             if (target == null) return;
             try { Set(target, prop, value); } catch { }
+        }
+
+        static void SetExtended(object ocx, string name, uint value)
+        {
+            try
+            {
+                var ext = ocx as IMsRdpExtendedSettings;
+                if (ext == null) return;
+                object v = value;
+                ext.put_Property(name, ref v);
+            }
+            catch { }
         }
 
         static string OneLine(string text)
@@ -104,12 +135,17 @@ namespace RdpHost
             string domain = Arg(args, "--domain", "");
             bool clipboard = Arg(args, "--clipboard", "1") != "0";
             int port = 3389, desktopW = 1280, desktopH = 800;
+            int desktopScale = 100, deviceScale = 100;
             int.TryParse(Arg(args, "--port", "3389"), out port);
             int.TryParse(Arg(args, "--desktop-width", "1280"), out desktopW);
             int.TryParse(Arg(args, "--desktop-height", "800"), out desktopH);
+            int.TryParse(Arg(args, "--desktop-scale", "100"), out desktopScale);
+            int.TryParse(Arg(args, "--device-scale", "100"), out deviceScale);
             if (port <= 0 || port > 65535) port = 3389;
             if (desktopW < 640) desktopW = 640;
             if (desktopH < 480) desktopH = 480;
+            if (desktopScale < 100) desktopScale = 100;
+            if (deviceScale < 100) deviceScale = 100;
 
             var form = new Form
             {
@@ -128,6 +164,8 @@ namespace RdpHost
             object ocx = null;
             bool connectCalled = false;
             bool everConnected = false;
+            bool resizing = false;
+            DateTime resizeStarted = DateTime.MinValue;
             DateTime connectStarted = DateTime.MinValue;
             int lastReported = 0;
 
@@ -142,6 +180,7 @@ namespace RdpHost
                 if (connected == 1)
                 {
                     everConnected = true;
+                    resizing = false;
                     if (lastReported != 1)
                     {
                         lastReported = 1;
@@ -150,6 +189,9 @@ namespace RdpHost
                 }
                 else if (everConnected)
                 {
+                    if (resizing && (DateTime.UtcNow - resizeStarted).TotalSeconds < 12.0)
+                        return;
+                    resizing = false;
                     if (lastReported != 0)
                     {
                         lastReported = 0;
@@ -189,6 +231,8 @@ namespace RdpHost
                     Set(ocx, "Server", server);
                     Set(ocx, "UserName", username);
                     Set(ocx, "Domain", domain);
+                    SetExtended(ocx, "DesktopScaleFactor", (uint)desktopScale);
+                    SetExtended(ocx, "DeviceScaleFactor", (uint)deviceScale);
                     TrySet(ocx, "ColorDepth", 32);
                     TrySet(ocx, "DesktopWidth", desktopW);
                     TrySet(ocx, "DesktopHeight", desktopH);
@@ -197,7 +241,8 @@ namespace RdpHost
                     if (adv != null)
                     {
                         TrySet(adv, "RDPPort", port);
-                        TrySet(adv, "SmartSizing", true);
+                        TrySet(adv, "EnableCredSspSupport", true);
+                        TrySet(adv, "SmartSizing", false);
                         TrySet(adv, "DisplayConnectionBar", false);
                         TrySet(adv, "PinConnectionBar", false);
                         TrySet(adv, "GrabFocusOnConnect", true);
@@ -208,7 +253,8 @@ namespace RdpHost
                     try { adv2 = Get(ocx, "AdvancedSettings2"); } catch { }
                     if (adv2 != null)
                     {
-                        TrySet(adv2, "SmartSizing", true);
+                        TrySet(adv2, "EnableCredSspSupport", true);
+                        TrySet(adv2, "SmartSizing", false);
                         TrySet(adv2, "DisplayConnectionBar", false);
                         TrySet(adv2, "GrabFocusOnConnect", true);
                         TrySet(adv2, "RedirectClipboard", clipboard ? 1 : 0);
@@ -276,6 +322,55 @@ namespace RdpHost
                                 });
                             }
                             catch { }
+                        }
+                        else if (line.StartsWith("RESIZE "))
+                        {
+                            string[] parts = line.Split(' ');
+                            int newW, newH;
+                            if (parts.Length >= 3
+                                && int.TryParse(parts[1], out newW)
+                                && int.TryParse(parts[2], out newH)
+                                && newW >= 640 && newH >= 480)
+                            {
+                                try
+                                {
+                                    form.BeginInvoke((Action)delegate
+                                    {
+                                        if (ocx == null) return;
+                                        resizing = true;
+                                        resizeStarted = DateTime.UtcNow;
+                                        try
+                                        {
+                                            form.Size = new Size(newW, newH);
+                                            ax.Size = new Size(newW, newH);
+                                        }
+                                        catch { }
+                                        bool updated = false;
+                                        try
+                                        {
+                                            Call(ocx, "UpdateSessionDisplaySettings",
+                                                (uint)newW, (uint)newH, (uint)newW, (uint)newH,
+                                                (uint)0, (uint)desktopScale, (uint)deviceScale);
+                                            updated = true;
+                                        }
+                                        catch { }
+                                        if (!updated)
+                                        {
+                                            try
+                                            {
+                                                Set(ocx, "DesktopWidth", newW);
+                                                Set(ocx, "DesktopHeight", newH);
+                                                Call(ocx, "Reconnect");
+                                            }
+                                            catch
+                                            {
+                                                resizing = false;
+                                            }
+                                        }
+                                    });
+                                }
+                                catch { }
+                            }
                         }
                         else if (line == "FOCUS")
                         {

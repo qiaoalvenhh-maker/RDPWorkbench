@@ -46,6 +46,9 @@ DARK_TOKENS = {
     "accent_border": "#2C7C86",
     "scroll": "#2A3B55",
     "scroll_hover": "#3C5373",
+    "rdp_scroll_track": "#1E2A3C",
+    "rdp_scroll": "#6E93BE",
+    "rdp_scroll_hover": "#93B8E3",
     "danger_bg": "#3A1B23",
     "danger_border": "#7F2A3A",
     "danger_text": "#FCA5B5",
@@ -109,6 +112,9 @@ LIGHT_TOKENS = {
     "accent_border": "#5EEAD4",
     "scroll": "#B8C7D9",
     "scroll_hover": "#94A9C0",
+    "rdp_scroll_track": "#DCE6F2",
+    "rdp_scroll": "#7F9AB8",
+    "rdp_scroll_hover": "#5E7E9F",
     "danger_bg": "#FEE2E2",
     "danger_border": "#FCA5A5",
     "danger_text": "#B91C1C",
@@ -533,6 +539,71 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
 }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: transparent;
+}}
+QScrollBar:horizontal {{
+    background: transparent;
+    height: 8px;
+    margin: 2px;
+}}
+QScrollBar::handle:horizontal {{
+    background: {t['scroll']};
+    border-radius: 4px;
+    min-width: 28px;
+}}
+QScrollBar::handle:horizontal:hover {{
+    background: {t['scroll_hover']};
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0;
+}}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    background: transparent;
+}}
+QScrollArea#RdpScroll QScrollBar:vertical {{
+    background: {t['rdp_scroll_track']};
+    width: 16px;
+    margin: 0px;
+    border-radius: 8px;
+}}
+QScrollArea#RdpScroll QScrollBar::handle:vertical {{
+    background: {t['rdp_scroll']};
+    border-radius: 6px;
+    min-height: 48px;
+    margin: 2px;
+}}
+QScrollArea#RdpScroll QScrollBar::handle:vertical:hover {{
+    background: {t['rdp_scroll_hover']};
+}}
+QScrollArea#RdpScroll QScrollBar:horizontal {{
+    background: {t['rdp_scroll_track']};
+    height: 16px;
+    margin: 0px;
+    border-radius: 8px;
+}}
+QScrollArea#RdpScroll QScrollBar::handle:horizontal {{
+    background: {t['rdp_scroll']};
+    border-radius: 6px;
+    min-width: 48px;
+    margin: 2px;
+}}
+QScrollArea#RdpScroll QScrollBar::handle:horizontal:hover {{
+    background: {t['rdp_scroll_hover']};
+}}
+QPushButton#FloatingCaptureButton, QPushButton#FloatingExitButton {{
+    background-color: rgba(13, 22, 38, 165);
+    border: 1px solid rgba(45, 212, 191, 150);
+    border-radius: 17px;
+    color: rgba(230, 237, 247, 235);
+    padding: 0 12px;
+    font-size: 12px;
+}}
+QPushButton#FloatingCaptureButton:hover, QPushButton#FloatingExitButton:hover {{
+    background-color: rgba(22, 48, 74, 215);
+    border-color: rgba(45, 212, 191, 230);
+    color: #F8FAFC;
+}}
+QPushButton#FloatingCaptureButton:pressed, QPushButton#FloatingExitButton:pressed {{
+    background-color: rgba(19, 34, 56, 235);
 }}
 QFrame#Toast {{
     background-color: {t['toast_bg']};

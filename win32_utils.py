@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import time
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -13,6 +14,7 @@ LRESULT = ctypes.c_ssize_t
 LONG_PTR = ctypes.c_ssize_t
 
 GWL_STYLE = -16
+GWL_EXSTYLE = -20
 WS_CHILD = 0x40000000
 WS_VISIBLE = 0x10000000
 WS_CLIPCHILDREN = 0x02000000
@@ -45,9 +47,14 @@ SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
 
 PW_RENDERFULLCONTENT = 2
+SRCCOPY = 0x00CC0020
 
 user32.SetParent.argtypes = [wt.HWND, wt.HWND]
 user32.SetParent.restype = wt.HWND
+user32.GetParent.argtypes = [wt.HWND]
+user32.GetParent.restype = wt.HWND
+user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+user32.MonitorFromWindow.restype = wt.HANDLE
 user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
 user32.GetWindowLongPtrW.restype = LONG_PTR
 user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, LONG_PTR]
@@ -62,6 +69,8 @@ user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 user32.GetClientRect.restype = wt.BOOL
 user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 user32.GetWindowRect.restype = wt.BOOL
+user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+user32.ClientToScreen.restype = wt.BOOL
 user32.IsWindow.argtypes = [wt.HWND]
 user32.IsWindow.restype = wt.BOOL
 user32.IsWindowVisible.argtypes = [wt.HWND]
@@ -107,6 +116,24 @@ gdi32.DeleteDC.argtypes = [wt.HDC]
 gdi32.DeleteDC.restype = wt.BOOL
 gdi32.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
 gdi32.GetDIBits.restype = ctypes.c_int
+gdi32.BitBlt.argtypes = [
+    wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD,
+]
+gdi32.BitBlt.restype = wt.BOOL
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+    ]
+
+
+user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(_MONITORINFO)]
+user32.GetMonitorInfoW.restype = wt.BOOL
 
 
 def embed_child(child_hwnd: int, parent_hwnd: int) -> bool:
@@ -144,6 +171,14 @@ def fit_child(child_hwnd: int, parent_hwnd: int) -> tuple[int, int]:
 def show_child(child_hwnd: int, visible: bool) -> None:
     if child_hwnd and user32.IsWindow(child_hwnd):
         user32.ShowWindow(child_hwnd, SW_SHOWNA if visible else SW_HIDE)
+
+
+def client_to_screen(hwnd: int, x: int = 0, y: int = 0) -> tuple[int, int]:
+    """把窗口客户区坐标转换为屏幕物理像素坐标。"""
+    point = wt.POINT(int(x), int(y))
+    if not user32.ClientToScreen(int(hwnd), ctypes.byref(point)):
+        return (0, 0)
+    return (point.x, point.y)
 
 
 def is_foreground(hwnd: int) -> bool:
@@ -194,38 +229,75 @@ def enable_dark_titlebar(hwnd: int, dark: bool = True) -> None:
         pass
 
 
+def attach_input_thread(hwnd: int) -> int:
+    """把当前界面线程的输入队列附加到目标窗口线程，使跨进程嵌入窗口共享键盘焦点。"""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return 0
+    cur_tid = kernel32.GetCurrentThreadId()
+    target_tid = int(user32.GetWindowThreadProcessId(hwnd, None) or 0)
+    if not target_tid or target_tid == cur_tid:
+        return 0
+    if user32.AttachThreadInput(cur_tid, target_tid, True):
+        return target_tid
+    return 0
+
+
+def detach_input_thread(target_tid: int) -> None:
+    """解除当前界面线程与目标线程的输入队列附加。"""
+    if not target_tid:
+        return
+    cur_tid = kernel32.GetCurrentThreadId()
+    if int(target_tid) != cur_tid:
+        user32.AttachThreadInput(cur_tid, int(target_tid), False)
+
+
 def focus_window(hwnd: int) -> bool:
-    """把键盘焦点交给嵌入的宿主窗口（跨进程时临时附加输入队列）。"""
+    """把键盘焦点交给目标窗口，要求调用线程已附加到目标窗口所在线程的输入队列。"""
     if not hwnd or not user32.IsWindow(hwnd):
         return False
-    fg = user32.GetForegroundWindow()
-    cur_tid = kernel32.GetCurrentThreadId()
-    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-    target_tid = user32.GetWindowThreadProcessId(hwnd, None)
-    attached_fg = False
-    attached_target = False
-    try:
-        if fg_tid and fg_tid != cur_tid:
-            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
-        if target_tid and target_tid != cur_tid:
-            attached_target = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
-        user32.SetFocus(hwnd)
-    finally:
-        if attached_target:
-            user32.AttachThreadInput(cur_tid, target_tid, False)
-        if attached_fg:
-            user32.AttachThreadInput(cur_tid, fg_tid, False)
+    user32.SetFocus(hwnd)
     return user32.GetFocus() == hwnd
 
 
-def _print_window(hwnd: int):
-    """PrintWindow 截图（作为窗口不可见/被遮挡时的兜底方案）。"""
+def _dc_bitmap_to_image(mem_dc, bitmap, width: int, height: int):
     from PIL import Image
 
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wt.DWORD),
+            ("biWidth", ctypes.c_long),
+            ("biHeight", ctypes.c_long),
+            ("biPlanes", wt.WORD),
+            ("biBitCount", wt.WORD),
+            ("biCompression", wt.DWORD),
+            ("biSizeImage", wt.DWORD),
+            ("biXPelsPerMeter", ctypes.c_long),
+            ("biYPelsPerMeter", ctypes.c_long),
+            ("biClrUsed", wt.DWORD),
+            ("biClrImportant", wt.DWORD),
+        ]
+
+    header = BITMAPINFOHEADER()
+    header.biSize = ctypes.sizeof(header)
+    header.biWidth = width
+    header.biHeight = -height
+    header.biPlanes = 1
+    header.biBitCount = 32
+    buf = ctypes.create_string_buffer(width * height * 4)
+    gdi32.GetDIBits(mem_dc, bitmap, 0, height, buf, ctypes.byref(header), 0)
+    return Image.frombuffer("RGBA", (width, height), buf, "raw", "BGRA", 0, 1).convert("RGB")
+
+
+def _window_size(hwnd: int) -> tuple[int, int]:
     rect = wt.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        return None
-    width, height = rect.right - rect.left, rect.bottom - rect.top
+        return (0, 0)
+    return (rect.right - rect.left, rect.bottom - rect.top)
+
+
+def _print_window(hwnd: int):
+    """PrintWindow 截取窗口完整内容（不受父窗口裁剪影响）。"""
+    width, height = _window_size(hwnd)
     if width <= 0 or height <= 0:
         return None
     hwnd_dc = user32.GetWindowDC(hwnd)
@@ -238,31 +310,7 @@ def _print_window(hwnd: int):
         ok = user32.PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT)
         if not ok:
             user32.PrintWindow(hwnd, mem_dc, 0)
-
-        class BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [
-                ("biSize", wt.DWORD),
-                ("biWidth", ctypes.c_long),
-                ("biHeight", ctypes.c_long),
-                ("biPlanes", wt.WORD),
-                ("biBitCount", wt.WORD),
-                ("biCompression", wt.DWORD),
-                ("biSizeImage", wt.DWORD),
-                ("biXPelsPerMeter", ctypes.c_long),
-                ("biYPelsPerMeter", ctypes.c_long),
-                ("biClrUsed", wt.DWORD),
-                ("biClrImportant", wt.DWORD),
-            ]
-
-        header = BITMAPINFOHEADER()
-        header.biSize = ctypes.sizeof(header)
-        header.biWidth = width
-        header.biHeight = -height
-        header.biPlanes = 1
-        header.biBitCount = 32
-        buf = ctypes.create_string_buffer(width * height * 4)
-        gdi32.GetDIBits(mem_dc, bitmap, 0, height, buf, ctypes.byref(header), 0)
-        return Image.frombuffer("RGBA", (width, height), buf, "raw", "BGRA", 0, 1).convert("RGB")
+        return _dc_bitmap_to_image(mem_dc, bitmap, width, height)
     finally:
         gdi32.SelectObject(mem_dc, old)
         gdi32.DeleteObject(bitmap)
@@ -270,34 +318,75 @@ def _print_window(hwnd: int):
         user32.ReleaseDC(hwnd, hwnd_dc)
 
 
-def capture_window(hwnd: int, prefer_screen: bool = True):
-    """截取指定窗口。窗口完整可见且前台时直接抓屏，否则回退到 PrintWindow。"""
+def _bitblt_window(hwnd: int):
+    """从窗口 DC 直接 BitBlt 截取完整窗口内容。"""
+    width, height = _window_size(hwnd)
+    if width <= 0 or height <= 0:
+        return None
+    hwnd_dc = user32.GetWindowDC(hwnd)
+    if not hwnd_dc:
+        return None
+    mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
+    bitmap = gdi32.CreateCompatibleBitmap(hwnd_dc, width, height)
+    old = gdi32.SelectObject(mem_dc, bitmap)
+    try:
+        ok = gdi32.BitBlt(mem_dc, 0, 0, width, height, hwnd_dc, 0, 0, SRCCOPY)
+        if not ok:
+            return None
+        return _dc_bitmap_to_image(mem_dc, bitmap, width, height)
+    finally:
+        gdi32.SelectObject(mem_dc, old)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(mem_dc)
+        user32.ReleaseDC(hwnd, hwnd_dc)
+
+
+def _image_has_content(image) -> bool:
+    if image is None:
+        return False
+    try:
+        gray = image.convert("L")
+        lo, hi = gray.getextrema()
+        return (hi - lo) > 12 or lo > 200
+    except Exception:
+        return False
+
+
+def capture_window(hwnd: int, prefer_screen: bool = True, clip_rect=None):
+    """直接截取远程桌面窗口当前可见画面，不向 RDP 窗口发送打印消息以免影响输入。"""
     from PIL import ImageGrab
 
     if not hwnd or not user32.IsWindow(hwnd):
+        return None
+    if not prefer_screen or not user32.IsWindowVisible(hwnd):
         return None
     rect = wt.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return None
     left, top, right, bottom = rect.left, rect.top, rect.right, rect.bottom
+    if clip_rect is not None:
+        left = max(left, int(clip_rect[0]))
+        top = max(top, int(clip_rect[1]))
+        right = min(right, int(clip_rect[2]))
+        bottom = min(bottom, int(clip_rect[3]))
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    left = max(left, vx)
+    top = max(top, vy)
+    right = min(right, vx + vw)
+    bottom = min(bottom, vy + vh)
     width, height = right - left, bottom - top
     if width <= 0 or height <= 0:
         return None
-
-    if prefer_screen and user32.IsWindowVisible(hwnd):
-        vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-        vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
-        vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
-        vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
-        fully_on_screen = left >= vx and top >= vy and right <= vx + vw and bottom <= vy + vh
-        if fully_on_screen:
-            try:
-                image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
-                if image is not None and image.size == (width, height):
-                    return image.convert("RGB")
-            except Exception:
-                pass
-    return _print_window(hwnd)
+    try:
+        image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+    except Exception:
+        return None
+    if image is None or image.size != (width, height):
+        return None
+    return image.convert("RGB")
 
 
 # ---------------------------------------------------------------------------

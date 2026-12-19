@@ -15,11 +15,12 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import QGuiApplication, QImage, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
-    QStackedLayout, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu,
+    QPushButton, QScrollArea, QStackedLayout, QStackedWidget, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
-from config_store import Config, Connection, APP_DISPLAY_NAME
+from config_store import Config, Connection, APP_DISPLAY_NAME, resource_path
 from dialogs import (
     ConfirmDialog, ConnectionDialog, GroupDialog, PasswordDialog, SettingsDialog,
 )
@@ -31,16 +32,109 @@ from styles import (
 )
 from widgets import EmptyState, SessionOverlay, Sidebar, TabListPanel, Toast
 from win32_utils import (
-    MOD_NOREPEAT, capture_window, enable_dark_titlebar, force_foreground,
-    is_foreground, normalize_hotkey, parse_hotkey, user32,
+    MOD_NOREPEAT, capture_window, client_to_screen, enable_dark_titlebar,
+    force_foreground, is_foreground, normalize_hotkey, parse_hotkey, user32,
 )
 
 HOTKEY_ID = 0x5250
 FULLSCREEN_HOTKEY_ID = 0x5251
-FULLSCREEN_ESC_HOTKEY_ID = 0x5252
 VK_F11 = 0x7A
-VK_ESCAPE = 0x1B
 WM_HOTKEY = 0x0312
+
+_SHUTTER_WAV_PATH: str | None = None
+
+
+def _find_system_shutter_sound() -> str | None:
+    """查找系统自带的相机快门音效。"""
+    import glob
+
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    patterns = [
+        os.path.join(
+            windir, "SystemApps", "MicrosoftWindows.Client.Core_*",
+            "ScreenClipping", "Assets", "Sounds", "camerashutter.wav",
+        ),
+        os.path.join(
+            windir, "SystemApps", "Microsoft.WindowsCamera_*",
+            "Assets", "Sounds", "camerashutter.wav",
+        ),
+        os.path.join(
+            windir, "SystemApps", "*Camera*", "**", "camerashutter.wav",
+        ),
+        os.path.join(windir, "Media", "camerashutter.wav"),
+        os.path.join(windir, "Media", "Windows Camera Shutter.wav"),
+    ]
+    for pattern in patterns:
+        matches = sorted(glob.glob(pattern, recursive=True), reverse=True)
+        for path in matches:
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def _shutter_wav_path() -> str:
+    """优先使用内置快门音效，找不到时回退到系统音效或内置合成音效。"""
+    global _SHUTTER_WAV_PATH
+    if _SHUTTER_WAV_PATH and os.path.exists(_SHUTTER_WAV_PATH):
+        return _SHUTTER_WAV_PATH
+    bundled = resource_path("assets/shutter.wav")
+    if bundled.is_file():
+        _SHUTTER_WAV_PATH = str(bundled)
+        return _SHUTTER_WAV_PATH
+    system_sound = _find_system_shutter_sound()
+    if system_sound:
+        _SHUTTER_WAV_PATH = system_sound
+        return system_sound
+    import io
+    import math
+    import random
+    import struct
+    import tempfile
+    import wave
+
+    sample_rate = 44100
+    duration = 0.16
+    frames = int(sample_rate * duration)
+    rng = random.Random(42)
+    samples = []
+    for i in range(frames):
+        t = i / sample_rate
+        if t < 0.018:
+            env = (1 - t / 0.018) ** 2
+            value = rng.uniform(-1, 1) * env
+        elif 0.055 <= t < 0.105:
+            dt = t - 0.055
+            env = (1 - dt / 0.05) ** 2
+            value = (
+                rng.uniform(-1, 1) * 0.9
+                + 0.25 * math.sin(2 * math.pi * 1800 * dt)
+            ) * env
+        else:
+            value = 0.0
+        samples.append(int(max(-1.0, min(1.0, value)) * 0.6 * 32767))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(sample_rate)
+        writer.writeframes(struct.pack("<" + "h" * len(samples), *samples))
+    path = os.path.join(tempfile.gettempdir(), "rdpworkbench_shutter.wav")
+    with open(path, "wb") as fh:
+        fh.write(buf.getvalue())
+    _SHUTTER_WAV_PATH = path
+    return path
+
+
+def _play_shutter_sound() -> None:
+    try:
+        import winsound
+
+        winsound.PlaySound(
+            _shutter_wav_path(),
+            winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+        )
+    except Exception:
+        pass
 
 
 class HotkeyFilter(QAbstractNativeEventFilter):
@@ -53,7 +147,7 @@ class HotkeyFilter(QAbstractNativeEventFilter):
             if bytes(event_type) in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
                 msg = ctypes.cast(int(message), ctypes.POINTER(wt.MSG)).contents
                 if msg.message == WM_HOTKEY and int(msg.wParam) in (
-                    HOTKEY_ID, FULLSCREEN_HOTKEY_ID, FULLSCREEN_ESC_HOTKEY_ID,
+                    HOTKEY_ID, FULLSCREEN_HOTKEY_ID,
                 ):
                     self._callback(int(msg.wParam))
                     return True, 0
@@ -81,13 +175,27 @@ class SessionPage(QWidget):
         self.stack.setContentsMargins(0, 0, 0, 0)
         self.stack.setStackingMode(QStackedLayout.StackingMode.StackOne)
 
-        self.container = QWidget(self)
+        self.scroll = QScrollArea(self)
+        self.scroll.setObjectName("RdpScroll")
+        self.scroll.setWidgetResizable(False)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.scroll.setStyleSheet(
+            "QScrollArea#RdpScroll { background-color: #000000; border: none; }"
+            "QScrollArea#RdpScroll > QWidget { background-color: #000000; }"
+            "QScrollArea#RdpScroll > QWidget > QWidget { background-color: #000000; }"
+        )
+        self.container = QWidget()
         self.container.setObjectName("RdpContainer")
         self.container.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self.container.setStyleSheet("background-color: #000000;")
         self.container.setAutoFillBackground(True)
+        self.container.setFixedSize(DEFAULT_DESKTOP_WIDTH, DEFAULT_DESKTOP_HEIGHT)
+        self.scroll.setWidget(self.container)
         self.overlay = SessionOverlay(self)
-        self.stack.addWidget(self.container)
+        self.stack.addWidget(self.scroll)
         self.stack.addWidget(self.overlay)
         layout.addLayout(self.stack)
 
@@ -99,12 +207,23 @@ class SessionPage(QWidget):
     def container_hwnd(self) -> int:
         return int(self.container.winId())
 
+    def set_desktop_size(self, width: int, height: int) -> None:
+        """固定远程桌面的像素尺寸，窗口缩放时仅通过滚动条平移，不再缩放内容。"""
+        width = max(640, int(width))
+        height = max(480, int(height))
+        ratio = float(self.devicePixelRatioF() or 1.0)
+        logical_w = max(1, int(round(width / ratio)))
+        logical_h = max(1, int(round(height / ratio)))
+        if self.container.width() == logical_w and self.container.height() == logical_h:
+            return
+        self.container.setFixedSize(logical_w, logical_h)
+
     def show_connecting(self) -> None:
         self.stack.setCurrentWidget(self.overlay)
         self.overlay.show_connecting(self.conn, self.group_name)
 
     def show_rdp(self) -> None:
-        self.stack.setCurrentWidget(self.container)
+        self.stack.setCurrentWidget(self.scroll)
 
     def show_disconnected(self, message: str = "", title: str = "连接已断开") -> None:
         self.stack.setCurrentWidget(self.overlay)
@@ -122,6 +241,9 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.config = Config.load()
+        # 启动时默认收起所有分组
+        for group in self.config.groups:
+            group.collapsed = True
         self.sessions: dict[str, RdpSession] = {}
         self.pages: dict[str, SessionPage] = {}
         self.states: dict[str, str] = {}
@@ -144,7 +266,7 @@ class MainWindow(QMainWindow):
         self._batch_open_count = 0
         self._fullscreen = False
         self._fullscreen_hotkey_registered = False
-        self._fullscreen_esc_registered = False
+        self._fullscreen_hotkey_retry = 0
         self._was_maximized = False
         self._fullscreen_shortcut: QShortcut | None = None
         self._panels_hidden = False
@@ -189,6 +311,42 @@ class MainWindow(QMainWindow):
             return bool(self.restoreGeometry(QByteArray.fromBase64(data.encode("ascii"))))
         except Exception:
             return False
+
+    def _local_desktop_size(self) -> tuple[int, int]:
+        """获取当前屏幕的物理分辨率，用于设置远程桌面分辨率。"""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return DEFAULT_DESKTOP_WIDTH, DEFAULT_DESKTOP_HEIGHT
+        size = screen.size()
+        ratio = float(screen.devicePixelRatio() or 1.0)
+        return (
+            max(640, int(round(size.width() * ratio))),
+            max(480, int(round(size.height() * ratio))),
+        )
+
+    def _dpi_scale_factors(self) -> tuple[int, int]:
+        """根据本机显示缩放比例计算远程桌面的文本与设备缩放因子。"""
+        ratio = float(self.devicePixelRatioF() or 1.0)
+        percent = int(round(ratio * 100))
+        if percent <= 100:
+            return 100, 100
+        if percent < 150:
+            return 125, 140
+        if percent < 200:
+            return 150, 140
+        return 200, 180
+
+    def _available_desktop_size(self) -> tuple[int, int]:
+        """按当前远程显示区域大小计算远程桌面分辨率，保证完整显示且不拉伸。"""
+        ratio = float(self.devicePixelRatioF() or 1.0)
+        width = self.stack.width()
+        height = self.stack.height()
+        if width <= 0 or height <= 0:
+            return self._local_desktop_size()
+        return (
+            max(640, int(round(width * ratio))),
+            max(480, int(round(height * ratio))),
+        )
 
     def _fit_initial_size(self) -> None:
         screen = QGuiApplication.primaryScreen()
@@ -239,9 +397,12 @@ class MainWindow(QMainWindow):
         self.topbar = QWidget(content)
         self.topbar.setObjectName("TopBar")
         self.topbar.setFixedHeight(58)
-        top_layout = QHBoxLayout(self.topbar)
+        top_layout = QGridLayout(self.topbar)
         top_layout.setContentsMargins(12, 6, 12, 7)
-        top_layout.setSpacing(8)
+        top_layout.setHorizontalSpacing(8)
+        top_layout.setColumnStretch(0, 1)
+        top_layout.setColumnStretch(1, 1)
+        top_layout.setColumnStretch(2, 1)
 
         self.panels_btn = QPushButton("收起侧栏", self.topbar)
         self.panels_btn.setObjectName("GhostButton")
@@ -249,24 +410,46 @@ class MainWindow(QMainWindow):
         self.panels_btn.setIconSize(QSize(16, 16))
         self.panels_btn.setToolTip("收起 / 展开左侧连接栏（Ctrl+B）")
         self.panels_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        top_layout.addWidget(self.panels_btn)
-        top_layout.addStretch(1)
+        top_layout.addWidget(
+            self.panels_btn, 0, 0,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
 
-        self.screenshot_btn = QPushButton("一键截图", self.topbar)
+        self.fullscreen_btn = QPushButton("全屏", self.topbar)
+        self.fullscreen_btn.setObjectName("GhostButton")
+        self.fullscreen_btn.setIcon(make_icon("monitor", theme_color("icon"), 16))
+        self.fullscreen_btn.setIconSize(QSize(16, 16))
+        self.fullscreen_btn.setToolTip("全屏显示当前远程桌面，快捷键 F11")
+        self.fullscreen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        top_layout.addWidget(
+            self.fullscreen_btn, 0, 1,
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+        )
+
+        right_actions = QWidget(self.topbar)
+        actions_layout = QHBoxLayout(right_actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(8)
+
+        self.screenshot_btn = QPushButton("一键截图", right_actions)
         self.screenshot_btn.setObjectName("PrimaryButton")
         self.screenshot_btn.setIcon(make_icon("camera", theme_color("accent_text"), 17))
         self.screenshot_btn.setIconSize(QSize(17, 17))
         self.screenshot_btn.setToolTip("截取当前远程桌面标签页")
         self.screenshot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        top_layout.addWidget(self.screenshot_btn)
+        actions_layout.addWidget(self.screenshot_btn)
 
-        self.folder_btn = QToolButton(self.topbar)
+        self.folder_btn = QToolButton(right_actions)
         self.folder_btn.setIcon(make_icon("folder", theme_color("icon"), 18))
         self.folder_btn.setIconSize(QSize(18, 18))
         self.folder_btn.setFixedSize(34, 34)
-        self.folder_btn.setToolTip("打开截图根目录")
+        self.folder_btn.setToolTip("打开当前连接截图目录，无连接时打开截图根目录")
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        top_layout.addWidget(self.folder_btn)
+        actions_layout.addWidget(self.folder_btn)
+        top_layout.addWidget(
+            right_actions, 0, 2,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
         content_layout.addWidget(self.topbar)
 
         # 内容区
@@ -274,6 +457,48 @@ class MainWindow(QMainWindow):
         self.empty_state = EmptyState(self.stack)
         self.stack.addWidget(self.empty_state)
         content_layout.addWidget(self.stack, 1)
+
+        # 最大化/全屏时悬浮在远程桌面右上角的透明截图按钮
+        self.floating_capture_btn = QPushButton("一键截图", self)
+        self.floating_capture_btn.setObjectName("FloatingCaptureButton")
+        self.floating_capture_btn.setIcon(make_icon("camera", "#E6EDF7", 16))
+        self.floating_capture_btn.setIconSize(QSize(16, 16))
+        self.floating_capture_btn.setFixedSize(104, 34)
+        self.floating_capture_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.floating_capture_btn.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.floating_capture_btn.setAttribute(
+            Qt.WidgetAttribute.WA_TranslucentBackground, True
+        )
+        self.floating_capture_btn.setAttribute(
+            Qt.WidgetAttribute.WA_ShowWithoutActivating, True
+        )
+        self.floating_capture_btn.clicked.connect(self.take_screenshot)
+        self.floating_capture_btn.hide()
+
+        # 全屏时悬浮在右上角的退出全屏按钮，替代易冲突的全局 ESC 热键
+        self.floating_exit_btn = QPushButton("退出全屏", self)
+        self.floating_exit_btn.setObjectName("FloatingExitButton")
+        self.floating_exit_btn.setIcon(make_icon("chevron-left", "#E6EDF7", 16))
+        self.floating_exit_btn.setIconSize(QSize(16, 16))
+        self.floating_exit_btn.setFixedSize(104, 34)
+        self.floating_exit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.floating_exit_btn.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.floating_exit_btn.setAttribute(
+            Qt.WidgetAttribute.WA_TranslucentBackground, True
+        )
+        self.floating_exit_btn.setAttribute(
+            Qt.WidgetAttribute.WA_ShowWithoutActivating, True
+        )
+        self.floating_exit_btn.clicked.connect(self.exit_fullscreen)
+        self.floating_exit_btn.hide()
 
         body_layout.addWidget(content, 1)
         right_layout.addWidget(body, 1)
@@ -328,8 +553,9 @@ class MainWindow(QMainWindow):
 
         self.close_all_btn.clicked.connect(self.close_all_tabs)
         self.panels_btn.clicked.connect(self.toggle_side_panels)
+        self.fullscreen_btn.clicked.connect(self.enter_fullscreen)
         self.screenshot_btn.clicked.connect(self.take_screenshot)
-        self.folder_btn.clicked.connect(self.open_screenshot_root)
+        self.folder_btn.clicked.connect(self.open_screenshot_dir)
 
     # ------------------------------------------------------------------ 主题
     def _apply_theme(self, mode: str, force: bool = False) -> None:
@@ -369,6 +595,7 @@ class MainWindow(QMainWindow):
             "chevron-right" if self._panels_hidden else "chevron-left",
             icon_color, 16,
         ))
+        self.fullscreen_btn.setIcon(make_icon("monitor", icon_color, 16))
         self.screenshot_btn.setIcon(make_icon("camera", theme_color("accent_text"), 17))
         self.folder_btn.setIcon(make_icon("folder", icon_color, 18))
 
@@ -447,9 +674,8 @@ class MainWindow(QMainWindow):
     def _on_hotkey(self, hotkey_id: int = HOTKEY_ID) -> None:
         if self._closing:
             return
-        if hotkey_id in (FULLSCREEN_HOTKEY_ID, FULLSCREEN_ESC_HOTKEY_ID):
-            if self._fullscreen:
-                self.exit_fullscreen()
+        if hotkey_id == FULLSCREEN_HOTKEY_ID:
+            self.toggle_fullscreen()
         else:
             self.take_screenshot()
 
@@ -458,11 +684,83 @@ class MainWindow(QMainWindow):
         enable_dark_titlebar(int(self.winId()), dark=is_dark_theme())
         if not self._hotkey_registered:
             QTimer.singleShot(80, self._register_hotkey)
+        if not self._fullscreen_hotkey_registered:
+            QTimer.singleShot(80, self._register_fullscreen_hotkey)
+        QTimer.singleShot(0, self._update_floating_buttons)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         if hasattr(self, "toast"):
             self.toast.reposition()
+        self._update_floating_buttons()
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        self._update_floating_buttons()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            QTimer.singleShot(0, self._update_floating_buttons)
+            if self.isMaximized() and not self._fullscreen:
+                QTimer.singleShot(220, self._sync_all_session_resolutions)
+
+    def _sync_session_resolution(self, conn_id: str) -> None:
+        if self._closing:
+            return
+        page = self.pages.get(conn_id)
+        session = self.sessions.get(conn_id)
+        if page is None or session is None or session.state != "connected":
+            return
+        width, height = self._available_desktop_size()
+        page.set_desktop_size(width, height)
+        session.resize_desktop(width, height)
+
+    def _sync_all_session_resolutions(self) -> None:
+        if self._closing:
+            return
+        for conn_id in list(self.sessions.keys()):
+            self._sync_session_resolution(conn_id)
+
+    def _update_floating_buttons(self) -> None:
+        capture_btn = getattr(self, "floating_capture_btn", None)
+        exit_btn = getattr(self, "floating_exit_btn", None)
+        if capture_btn is None or exit_btn is None:
+            return
+        if hasattr(self, "screenshot_btn"):
+            self.screenshot_btn.setVisible(True)
+        base_visible = (
+            not self._closing and self.isVisible() and not self.isMinimized()
+        )
+        conn_id = self.active_conn_id
+        show_capture = (
+            base_visible
+            and self._fullscreen
+            and conn_id in self.sessions
+            and self.states.get(conn_id) == "connected"
+        )
+        show_exit = base_visible and self._fullscreen
+        stack_tl = self.stack.mapToGlobal(QPoint(0, 0))
+        right = stack_tl.x() + self.stack.width() - 16
+        top = max(stack_tl.y() + 8, stack_tl.y() + 16)
+        if show_capture:
+            capture_btn.setEnabled(not self._capture_pending)
+            capture_btn.move(
+                max(stack_tl.x() + 8, right - capture_btn.width()), top,
+            )
+            if not capture_btn.isVisible():
+                capture_btn.show()
+            capture_btn.raise_()
+        else:
+            capture_btn.hide()
+        if show_exit:
+            center_x = stack_tl.x() + (self.stack.width() - exit_btn.width()) // 2
+            exit_btn.move(max(stack_tl.x() + 8, center_x), top)
+            if not exit_btn.isVisible():
+                exit_btn.show()
+            exit_btn.raise_()
+        else:
+            exit_btn.hide()
 
     # ------------------------------------------------------------------ 标签页辅助
     def _tab_index(self, conn_id: str) -> int:
@@ -527,11 +825,13 @@ class MainWindow(QMainWindow):
         if conn_id in self.sessions:
             self._close_session(conn_id, exit_fullscreen=False)
 
-        desktop_w = DEFAULT_DESKTOP_WIDTH
-        desktop_h = DEFAULT_DESKTOP_HEIGHT
+        desktop_w, desktop_h = self._available_desktop_size()
+        desktop_scale, device_scale = self._dpi_scale_factors()
         page = SessionPage(conn, self.config.group_name_for(conn), self.stack)
+        page.set_desktop_size(desktop_w, desktop_h)
         session = RdpSession(
             conn, desktop_w, desktop_h, self.config.clipboard_redirect,
+            desktop_scale=desktop_scale, device_scale=device_scale,
             password_override=password_override, parent=self,
         )
         page._session = session
@@ -711,6 +1011,8 @@ class MainWindow(QMainWindow):
                         self.toast.popup(f"已连接到 {conn.display_name}", "success", 1800)
                 else:
                     session.set_visible(False)
+                if self.isMaximized() or self._fullscreen:
+                    QTimer.singleShot(120, lambda cid=conn_id: self._sync_session_resolution(cid))
             elif state == "connecting":
                 page.show_connecting()
                 session.set_visible(False)
@@ -867,6 +1169,8 @@ class MainWindow(QMainWindow):
         finally:
             self._suppress_session_fit = False
         QTimer.singleShot(0, self._fit_active_session)
+        if self.isMaximized() and not self._fullscreen and self._panels_hidden:
+            QTimer.singleShot(120, self._sync_all_session_resolutions)
 
     def _adjust_window_for_sidebar(self, collapsed: bool) -> None:
         """收起/展开连接栏时同步缩窄/放宽主窗口，保持右侧标签栏与远程窗口大小不变。"""
@@ -922,13 +1226,14 @@ class MainWindow(QMainWindow):
         self.showFullScreen()
         self._register_fullscreen_hotkey()
         QTimer.singleShot(120, self._fit_active_session)
-        self.toast.popup("已进入全屏，按 ESC 退出", "info", 1800)
+        QTimer.singleShot(120, self._update_floating_buttons)
+        QTimer.singleShot(220, self._sync_all_session_resolutions)
+        self.toast.popup("已进入全屏，按 F11 或点击右上角按钮退出", "info", 1800)
 
     def exit_fullscreen(self) -> None:
         if not self._fullscreen:
             return
         self._fullscreen = False
-        self._unregister_fullscreen_hotkey()
         self._apply_panel_visibility()
         self.topbar.show()
         self.footer.show()
@@ -937,6 +1242,9 @@ class MainWindow(QMainWindow):
         else:
             self.showNormal()
         QTimer.singleShot(120, self._fit_active_session)
+        QTimer.singleShot(120, self._update_floating_buttons)
+        if self._was_maximized:
+            QTimer.singleShot(220, self._sync_all_session_resolutions)
         self.toast.popup("已退出全屏", "info", 1500)
 
     def _fit_active_session(self) -> None:
@@ -951,34 +1259,30 @@ class MainWindow(QMainWindow):
             session.fit_to_container()
 
     def _register_fullscreen_hotkey(self) -> None:
-        if not self._fullscreen_hotkey_registered:
-            try:
-                ok = user32.RegisterHotKey(
-                    int(self.winId()), FULLSCREEN_HOTKEY_ID, MOD_NOREPEAT, VK_F11,
-                )
-                self._fullscreen_hotkey_registered = bool(ok)
-            except Exception:
-                self._fullscreen_hotkey_registered = False
-        if not self._fullscreen_esc_registered:
-            try:
-                ok = user32.RegisterHotKey(
-                    int(self.winId()), FULLSCREEN_ESC_HOTKEY_ID, MOD_NOREPEAT, VK_ESCAPE,
-                )
-                self._fullscreen_esc_registered = bool(ok)
-            except Exception:
-                self._fullscreen_esc_registered = False
+        if self._fullscreen_hotkey_registered or self._closing:
+            return
+        try:
+            ok = user32.RegisterHotKey(
+                int(self.winId()), FULLSCREEN_HOTKEY_ID, MOD_NOREPEAT, VK_F11,
+            )
+        except Exception:
+            ok = False
+        if ok:
+            self._fullscreen_hotkey_registered = True
+            self._fullscreen_hotkey_retry = 0
+            return
+        # 窗口句柄尚未稳定时重试几次；注册失败时仍可使用 Qt 快捷键
+        self._fullscreen_hotkey_retry += 1
+        if self._fullscreen_hotkey_retry <= 5:
+            QTimer.singleShot(300, self._register_fullscreen_hotkey)
 
     def _unregister_fullscreen_hotkey(self) -> None:
-        for attr, hotkey_id in (
-            ("_fullscreen_hotkey_registered", FULLSCREEN_HOTKEY_ID),
-            ("_fullscreen_esc_registered", FULLSCREEN_ESC_HOTKEY_ID),
-        ):
-            if getattr(self, attr):
-                try:
-                    user32.UnregisterHotKey(int(self.winId()), hotkey_id)
-                except Exception:
-                    pass
-                setattr(self, attr, False)
+        if self._fullscreen_hotkey_registered:
+            try:
+                user32.UnregisterHotKey(int(self.winId()), FULLSCREEN_HOTKEY_ID)
+            except Exception:
+                pass
+            self._fullscreen_hotkey_registered = False
 
     # ------------------------------------------------------------------ 一键截图
     def take_screenshot(self) -> None:
@@ -998,10 +1302,14 @@ class MainWindow(QMainWindow):
             self.toast.popup("当前标签尚未连接，无法截图", "warning", 2200)
             return
 
+        _play_shutter_sound()
         self._capture_pending = True
         self._update_action_states()
         # 截图区域与主窗口的 Toast 重叠，截图前先隐藏提示
         self.toast.dismiss()
+        # 悬浮按钮不参与截图
+        self.floating_capture_btn.hide()
+        self.floating_exit_btn.hide()
         # 全局快捷键可能在其他程序前台时触发：先恢复并激活本程序
         if self.isMinimized():
             self.showNormal()
@@ -1035,7 +1343,9 @@ class MainWindow(QMainWindow):
                 QApplication.processEvents()
                 foreground = is_foreground(int(self.winId()))
 
-            image = capture_window(hwnd, prefer_screen=foreground)
+            page = self.pages.get(conn_id)
+            clip_rect = self._session_visible_rect(page) if page is not None else None
+            image = capture_window(hwnd, prefer_screen=foreground, clip_rect=clip_rect)
             if image is None:
                 self.toast.popup("截图失败：无法读取远程桌面画面", "error", 2600)
                 return
@@ -1047,11 +1357,6 @@ class MainWindow(QMainWindow):
                 if not qimage.isNull():
                     QApplication.clipboard().setImage(qimage)
 
-            group_name = self.config.group_name_for(conn)
-            host_dir = path.parent.name
-            self.toast.popup(
-                f"截图已保存：{group_name} / {host_dir} / {path.name}", "success", 3200,
-            )
             self.status_label.setText(f"截图已保存 · {path}")
             self.status_label.setToolTip(str(path))
         except Exception as exc:
@@ -1059,12 +1364,41 @@ class MainWindow(QMainWindow):
         finally:
             self._capture_pending = False
             self._update_action_states()
+            QTimer.singleShot(60, lambda cid=conn_id: self._restore_session_focus(cid))
 
-    def open_screenshot_root(self) -> None:
-        root = Path(self.config.screenshot_root).expanduser()
+    def _session_visible_rect(self, page: SessionPage) -> tuple[int, int, int, int] | None:
+        """远程桌面在屏幕上的可见区域，避免滚动或窗口缩放时截到区域外的本机画面。"""
+        viewport = page.scroll.viewport()
+        if viewport.width() <= 0 or viewport.height() <= 0:
+            return None
+        ratio = float(self.devicePixelRatioF() or 1.0)
+        top_left = viewport.mapTo(self, QPoint(0, 0))
+        origin_x, origin_y = client_to_screen(int(self.winId()))
+        left = origin_x + int(round(top_left.x() * ratio))
+        top = origin_y + int(round(top_left.y() * ratio))
+        right = left + int(round(viewport.width() * ratio))
+        bottom = top + int(round(viewport.height() * ratio))
+        return (left, top, right, bottom)
+
+    def _restore_session_focus(self, conn_id: str) -> None:
+        if self._closing or conn_id != self.active_conn_id:
+            return
+        session = self.sessions.get(conn_id)
+        if session is None or session.state != "connected" or self.isMinimized():
+            return
+        force_foreground(int(self.winId()))
+        session.focus()
+
+    def open_screenshot_dir(self) -> None:
+        conn_id = self.active_conn_id
+        conn = self.config.connection_by_id(conn_id) if conn_id else None
+        if conn is not None:
+            directory = self.config.screenshot_dir_for(conn)
+        else:
+            directory = Path(self.config.screenshot_root).expanduser()
         try:
-            root.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(root))
+            directory.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(directory))
         except Exception as exc:
             self.toast.popup(f"无法打开截图目录：{exc}", "error", 2800)
 
@@ -1440,8 +1774,10 @@ class MainWindow(QMainWindow):
 
     def _update_action_states(self) -> None:
         has_active = self.active_conn_id in self.sessions
+        self.fullscreen_btn.setEnabled(has_active)
         self.screenshot_btn.setEnabled(has_active and not self._capture_pending)
         self.close_all_btn.setEnabled(bool(self.sessions))
+        self._update_floating_buttons()
 
     def _update_status(self) -> None:
         conn_id = self.active_conn_id
@@ -1482,6 +1818,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 退出
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
+        if hasattr(self, "floating_capture_btn"):
+            self.floating_capture_btn.hide()
+        if hasattr(self, "floating_exit_btn"):
+            self.floating_exit_btn.hide()
         if self._theme_timer is not None:
             self._theme_timer.stop()
         if self._idle_timer is not None:
