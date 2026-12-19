@@ -1,3 +1,5 @@
+
+
 # RDP 工作台（rdp_workbench）
 一款面向运维人员的远程桌面批量管理工具，支持多连接分组、标签页并行管理，适合机房、项目现场多服务器运维。
 
@@ -10,8 +12,7 @@
 - 连接状态实时展示，查看连接进度
 
 ## 🖥️ 界面预览
-<img width="2097" height="1170" alt="预览" src="https://github.com/user-attachments/assets/f39ec75d-2637-47e7-bbd3-73377ab82a08" />
-
+<img width="2559" height="1527" alt="预览" src="https://github.com/user-attachments/assets/2502353e-c445-4039-9819-d0b4eac7fe8c" />
 
 
 ## 📦 运行环境
