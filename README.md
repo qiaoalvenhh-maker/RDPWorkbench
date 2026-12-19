@@ -10,7 +10,9 @@
 - 连接状态实时展示，查看连接进度
 
 ## 🖥️ 界面预览
-左侧分组树 + 中间标签页 + 右侧远程桌面显示区，集中管理大量 Windows RDP 服务器。
+<img width="2097" height="1170" alt="预览" src="https://github.com/user-attachments/assets/f39ec75d-2637-47e7-bbd3-73377ab82a08" />
+
+
 
 ## 📦 运行环境
 - Python 3.10+
